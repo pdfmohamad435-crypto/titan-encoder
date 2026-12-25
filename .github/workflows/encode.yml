@@ -1,25 +1,80 @@
 name: Titan Encode
 
-# این ورک‌فلو با repository_dispatch از ورکر کلادفلر صدا زده می‌شه.
-# برای هر کیفیت یک جاب جدا ساخته می‌شه تا سقف ۶ ساعته‌ی گیت‌هاب نشکنه.
+# این ورک‌فلو خودش هر ۵ دقیقه از ورکر می‌پرسه کاری داره یا نه.
+# پس هیچ توکنی برای گیت‌هاب لازم نیست و خطای 422 نمی‌آد.
 
 on:
   repository_dispatch:
     types: [encode]
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: titan-${{ github.event.client_payload.job_id }}-${{ matrix.quality }}
+  group: titan-claim
   cancel-in-progress: false
 
 jobs:
+  claim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.poll.outputs.matrix }}
+      count: ${{ steps.poll.outputs.count }}
+    steps:
+      - name: برداشتن کار از صف ورکر
+        id: poll
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, urllib.request
+          base = os.environ["WORKER_URL"].rstrip("/")
+          req = urllib.request.Request(
+              base + "/gh-poll",
+              data=b"{}",
+              headers={
+                  "Content-Type": "application/json",
+                  "x-worker-secret": os.environ["WORKER_SECRET"],
+              },
+          )
+          data = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+          jobs = data.get("jobs", [])
+          items = []
+          for j in jobs:
+              try:
+                  qs = json.loads(j.get("qualities") or "[]")
+              except Exception:
+                  qs = []
+              if not qs:
+                  qs = ["720"]
+              for q in qs:
+                  items.append({
+                      "id": j.get("id") or "",
+                      "quality": str(q),
+                      "qualities": j.get("qualities") or "[]",
+                      "formats": j.get("formats") or "[]",
+                      "magnet": j.get("magnet") or "",
+                      "title": j.get("title") or "",
+                      "episode": j.get("episode") or "",
+                      "sub_file_id": j.get("sub_file_id") or "",
+                      "sub_name": j.get("sub_name") or "",
+                      "dest_chat": j.get("dest_chat") or "",
+                      "caption": j.get("caption") or "",
+                  })
+          print("matrix=" + json.dumps({"include": items}))
+          print("count=" + str(len(items)))
+          PY
+
   encode:
+    needs: claim
+    if: needs.claim.outputs.count != '0' && needs.claim.outputs.count != ''
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      matrix:
-        quality: ["1080", "720", "480"]
-
+      matrix: ${{ fromJSON(needs.claim.outputs.matrix) }}
     steps:
       - name: گرفتن کد ریپو
         uses: actions/checkout@v4
@@ -39,17 +94,17 @@ jobs:
 
       - name: انکود و آپلود
         env:
-          JOB_ID: ${{ github.event.client_payload.job_id }}
+          JOB_ID: ${{ matrix.id }}
           QUALITY: ${{ matrix.quality }}
-          QUALITIES: ${{ toJSON(github.event.client_payload.qualities) }}
-          FORMATS: ${{ toJSON(github.event.client_payload.formats) }}
-          MAGNET: ${{ github.event.client_payload.magnet }}
-          TITLE: ${{ github.event.client_payload.title }}
-          EPISODE: ${{ github.event.client_payload.episode }}
-          SUB_FILE_ID: ${{ github.event.client_payload.sub_file_id }}
-          SUB_NAME: ${{ github.event.client_payload.sub_name }}
-          DEST_CHAT: ${{ github.event.client_payload.dest_chat }}
-          CAPTION: ${{ github.event.client_payload.caption }}
+          QUALITIES: ${{ matrix.qualities }}
+          FORMATS: ${{ matrix.formats }}
+          MAGNET: ${{ matrix.magnet }}
+          TITLE: ${{ matrix.title }}
+          EPISODE: ${{ matrix.episode }}
+          SUB_FILE_ID: ${{ matrix.sub_file_id }}
+          SUB_NAME: ${{ matrix.sub_name }}
+          DEST_CHAT: ${{ matrix.dest_chat }}
+          CAPTION: ${{ matrix.caption }}
           WORKER_URL: ${{ secrets.WORKER_URL }}
           WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
